@@ -135,6 +135,7 @@ Options accepted by `ikernel` (via `scripts/boot.sh [options]`, `scripts/run.sh`
 | `--bluetooth-socket PATH` | [Bluetooth discovery, pairing and GATT](architecture.md#bluetooth-discovery-pairing-and-gatt) on iPhone14,7 (24B156). The panel supplies its private socket on Android 12+ with BLE. Use the iOS Bluetooth switch. A command-line kernel needs a separate socket server. |
 | `--carplay`, `--no-carplay` | The experimental [wireless CarPlay display](../guest/carplay/README.md#wireless-setup) of an ordinary iPhone boot: the Bluetooth transport, Android Wi-Fi request and AVC encoder. The app turns it on by default on Android 16+ and takes both options out of `ikernel.args`; `--no-carplay` there turns it off. `ikernel` itself knows only `--carplay` and has it off by default. |
 | `--carplay-bluetooth` | Only the [Wireless iAP2 over Bluetooth](architecture.md#wireless-iap2-over-bluetooth) part of CarPlay, for an already paired head unit: without `--carplay` beside it, the display stays off. Requires the phone panel's Bluetooth link on Android 16+. |
+| `--remotepairing` | Experimental iPhone-only RemotePairing: `fwprep` brings back `com.apple.dt.remotepairingdeviced` (TCP 49152) with its `RunAtLoad` kept so it listens at boot; `com.apple.remoted` and `com.apple.cloudpaird` stay disabled. The listener remains loopback-only; reach it from a computer with `adb forward tcp:14915 tcp:49152`. Off by default; remove the option to disable it again. `ikernel` accepts it without changing anything. |
 | `--device-model MODEL` | Override the reported iOS/iPadOS device model identifier for this boot (canonical `iPhone<M>,<N>`, `iPad<M>,<N>`, or `iPod<M>,<N>`, with no built-in model table). Updates `hw.machine`, `hw.product`, and IOKit `model`, `compatible`, `sub-product-type`, and `fdr-product-type` properties. Board, target, CPU family, commpage, marketing names, installed firmware classification, GPU/display pipeline, host ISA features, and Bluetooth root compatibility checks remain unchanged. Remove `--device-model` and boot again to restore the original identity; MobileGestalt's cache is invalidated automatically when the override changes or reverts (and left untouched on ordinary unmodified iPad boots). |
 | `--dynamic-island activities\|always` | iPhone only: iOS shows its own Dynamic Island (Live Activities, compact and expanded) where the iPhone 14 has its notch. Its idle pill is black from the display's gain map, which the framebuffer does not carry: with `activities` the island shows only while a Live Activity runs; `always` also draws the idle pill via SpringBoard's `SBAlwaysRenderSystemApertureFillOnGPU` in `/private/var/Managed Preferences/mobile/com.apple.springboard.plist`, managed by `fwprep` (`fwprep job -island-fill yes\|no` in the app and `scripts/boot-gpu.sh`, `fwprep data -island-fill yes\|no\|keep` via `scripts/boot.sh` and `scripts/run.sh`; direct `ikernel` callers run `fwprep job -island-fill yes\|no` before booting) while preserving `SBDontLockEver` and any other keys (boots without `always` remove only that key). The device tree's `product` node gets an `island-notch-location` (MobileGestalt's `DeviceSupportsDynamicIsland`) and the `artwork-device-subtype` and `display-corner-radius` of the island iPhone whose screen in points is nearest the panel's (`kernel/gen/island_phones.inc`, generated from Xcode's simulator device types by `tools/gen_island_phones.py` for the firmware's iOS), from which UIKit takes the screen's shape. A firmware made for an island iPhone has its island without the option, its shape fitted the same way. Where the panel has a camera hole in the middle of its top edge, the app tells `ikernel` its centre, width and height in iOS's points (`IDROID_CAMERA_HOLE`) and SpringBoard puts the island and the status bar level with it. Settings → Display → Dynamic Island (Off, With Live Activities, Always) passes it. Takes effect at boot; turning it on or off drops MobileGestalt's cache |
 | `--avc-decoder` | Experimental [Android AVC decoder](../spikes/avplayer/README.md) for VideoToolbox on the app's iPhone and macOS guests. Off by default. |
@@ -191,6 +192,25 @@ and the sparse APFS image at `/dev/disk0s1` formatted by the firmware's `newfs_a
 
 By default `fwprep data` disables the lock screen via SpringBoard's `SBDontLockEver` managed
 preference. Set `IDROID_LOCKSCREEN=1` in the environment to keep the lock screen enabled.
+Set `IDROID_REMOTEPAIRING=1` (or pass `--remotepairing` to `scripts/boot.sh`) to restore
+RemotePairing's daemon; the app gets the same option from a `--remotepairing` line in
+`files/ikernel.args`.
+
+### Experimental RemotePairing
+
+With `--remotepairing` (or `IDROID_REMOTEPAIRING=1` for the shell scripts), an iPhone boot
+enables `com.apple.dt.remotepairingdeviced`, which listens on TCP port 49152 for RPPairing.
+The listener stays bound to loopback like every other guest socket, but `adbd` connects from
+Android's own loopback, so a host reaches it through a forward:
+
+```sh
+IDROID_REMOTEPAIRING=1 scripts/boot.sh --remotepairing
+adb forward tcp:14915 tcp:49152
+```
+
+Point a RemotePairing client at localhost port 14915. `com.apple.remoted` and
+`com.apple.cloudpaird` remain disabled, and developer mode stays on as on every iDroid boot.
+Remove the option and boot again to disable the daemon. This path is untested on device.
 
 ### Shared cache patches (`tools/fwprep/cache.go`)
 

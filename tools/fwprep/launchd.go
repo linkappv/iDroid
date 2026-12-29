@@ -22,6 +22,11 @@ import (
 // launchd.plist.orig on the next `fwprep data`.
 const launchdPruneVersion = "p1-2-v43\n"
 
+// RemotePairing's daemon (RPPairing, the TCP port hosts and tools probe from 49152) is
+// disabled by default with the hardware-less daemons. `fwprep data`/`fwprep job -remotepairing`
+// brings it back on an iPhone for an experimental boot.
+const remotePairingLabel = "com.apple.dt.remotepairingdeviced"
+
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
 // computer-side root unpacked without it), /System/Cryptexes/App dangles: launchd spawns
@@ -45,8 +50,9 @@ const (
 // (bluetoothd, wifid, WirelessRadioManager, PerfPowerServices, seld, aonsensed,
 // biometrickitd.pearl, mobileactivationd, manageddeviced, sleepd) are intentionally NOT here.
 var launchdDisabledLabels = []string{
-	// Absent SEP DRM, IOWatchdog, NVMe panic dump, CoreDevice TCP pairing. fairplayd is
-	// named for its SEP generation: H2 on iPhone, A2 on iPad, T2 on Apple TV. While launchd keeps
+	// Absent SEP DRM, IOWatchdog, NVMe panic dump, CoreDevice TCP pairing (back with
+	// -remotepairing). fairplayd is named for its SEP generation: H2 on iPhone, A2 on iPad,
+	// T2 on Apple TV. While launchd keeps
 	// its MachServices, a synchronous request to com.apple.fairplayd.versioned waits for an
 	// answer that never comes; locationd makes one on a queue its listener waits on, and
 	// every client asking locationd (Settings' Date & Time, Shortcuts) hangs with it.
@@ -60,7 +66,7 @@ var launchdDisabledLabels = []string{
 	"com.apple.lskdd",
 	"com.apple.watchdogd",
 	"com.apple.DumpPanic",
-	"com.apple.dt.remotepairingdeviced",
+	remotePairingLabel,
 
 	// Apple Watch / Vision / companion sync (includes crash-looping replicatord).
 	"com.apple.nanoprefsyncd.2",
@@ -1131,6 +1137,7 @@ func jobCmd(args []string) (result error) {
 	vision := fl.Bool("vision", false, "require the supported visionOS build and shared cache")
 	companion := fl.Bool("watch-companion", false, "restore WatchConnectivity on demand on iPhone")
 	carPlay := fl.Bool("carplay", false, "restore the iPhone's CarPlay services on demand")
+	remotePairing := fl.Bool("remotepairing", false, "restore the iPhone's RemotePairing listener at boot")
 	packages := fl.Bool("packages", false, "register the launch daemons of the rootless bootstrap's packages")
 	islandFill := fl.String("island-fill", "", "yes or no: draw the idle Dynamic Island pill in SpringBoard; empty: leave it")
 	lockscreen := fl.String("lockscreen", "", "yes or no: keep the phone's lock screen; empty: leave it")
@@ -1301,6 +1308,9 @@ func jobCmd(args []string) (result error) {
 	if phone && *carPlay {
 		restored["com.apple.carkitd"] = true
 		restored["com.apple.caraccessoryd"] = true
+	}
+	if *remotePairing && phoneRoot(*root) {
+		restored[remotePairingLabel] = true
 	}
 	// Restore on demand alongside the other optional jobs, only at guest boot.
 	withoutUsage := restored

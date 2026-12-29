@@ -56,7 +56,7 @@ final class BootStats {
     static int optionWidth(String arg) {
         if ("--keyboard".equals(arg) || "--mouse".equals(arg) || "--gamepad".equals(arg)) return 7;
         if ("--direct-lookup".equals(arg) || "--carplay-bluetooth".equals(arg) || "--carplay".equals(arg)
-                || "--no-carplay".equals(arg)) return 1;
+                || "--no-carplay".equals(arg) || "--remotepairing".equals(arg)) return 1;
         return "--no-qos-nice".equals(arg) || "--packages".equals(arg)
                 || "--tweaks".equals(arg) || decoderFlag(arg) || "--pacga-trap".equals(arg)
                 || "--home-cores".equals(arg) || "--adaptive-phase".equals(arg)
@@ -101,6 +101,18 @@ final class BootStats {
             } else i += optionWidth(option);
         }
         return enabled && i == args.size();
+    }
+
+    /** Whether args names flag as an ikernel option before any guest program. Leaves args intact. */
+    static boolean hasFlag(java.util.List<String> args, String flag) {
+        int i = 0;
+        while (i < args.size()) {
+            String option = args.get(i);
+            if (!option.startsWith("-") || "--".equals(option)) return false;
+            if (flag.equals(option)) return true;
+            i += optionWidth(option);
+        }
+        return false;
     }
 
     /** Keep developer arguments intact while excluding package flags on guests without bootstrap support. */

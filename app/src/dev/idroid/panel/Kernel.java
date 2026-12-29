@@ -240,6 +240,8 @@ final class Kernel {
         // a reboot; all --packages paths are no-ops when no bootstrap root exists, and --tweaks
         // stays gated separately below on an installed bootstrap + explicit opt-in.
         boolean packages = !safe && (device.ios() || device == Device.TV);
+        boolean remotePairing = !safe && device == Device.PHONE
+                && BootStats.hasFlag(extra, "--remotepairing");
         PhoneDisplay display = null, lighter = null;
         boolean autoQuality = false;
         String macPanelSpec = null;
@@ -278,7 +280,7 @@ final class Kernel {
             boolean lockScreen = device == Device.PHONE && !safe
                     && panelPrefs.getBoolean(LockScreen.LOCK_PREF, false);
             if (device != Device.VISION)
-                GuestFiles.install(c, root, camera, packages, islandFill, lockScreen);
+                GuestFiles.install(c, root, camera, packages, islandFill, lockScreen, remotePairing);
             syncAppliedSerial(home, bootSerial);
             if (device.ios()) Locales.apply(c, root);  // Android's languages, region, clock format
         };

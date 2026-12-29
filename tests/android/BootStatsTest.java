@@ -119,7 +119,7 @@ public class BootStatsTest {
         if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--dynamic-island", "always", "--gpu", "@host")))
             throw new AssertionError("GPU after the Dynamic Island's mode");
         for (String flag : new String[]{"--no-qos-nice", "--pacga-trap", "--home-cores", "--adaptive-phase", "--no-frame-pace",
-                "--direct-lookup", "--carplay", "--no-carplay", "--carplay-bluetooth", "--avc-decoder", "--hevc-decoder", "--vp9-decoder", "--av1-decoder"}) {
+                "--direct-lookup", "--carplay", "--no-carplay", "--carplay-bluetooth", "--remotepairing", "--avc-decoder", "--hevc-decoder", "--vp9-decoder", "--av1-decoder"}) {
             if (BootStats.optionWidth(flag) != 1) throw new AssertionError("expected width 1 for " + flag);
             if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", flag, "--gpu", "@host")))
                 throw new AssertionError("GPU host after " + flag);
@@ -239,6 +239,13 @@ public class BootStatsTest {
                 || BootStats.dynamicIslandOverride(java.util.Arrays.asList("--only", "--dynamic-island")) != null
                 || !"always".equals(BootStats.dynamicIslandOverride(java.util.Arrays.asList("--dynamic-island", "always"))))
             throw new AssertionError("dynamic island mode resolution");
+        java.util.List<String> rpArgs = words("--packages --remotepairing --serial x");
+        if (!BootStats.hasFlag(rpArgs, "--remotepairing")
+                || !rpArgs.equals(words("--packages --remotepairing --serial x"))
+                || BootStats.hasFlag(words("--serial --remotepairing"), "--remotepairing")
+                || BootStats.hasFlag(words("/bin/test --remotepairing"), "--remotepairing")
+                || BootStats.hasFlag(words("--remotepairing"), "--carplay"))
+            throw new AssertionError("remotepairing flag scan");
         System.out.println("BootStats OK");
     }
 }

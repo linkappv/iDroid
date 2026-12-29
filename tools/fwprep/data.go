@@ -24,8 +24,9 @@ import (
 // not carry, in the Data volume (/private/var) of root and beside it. It may run again on
 // a root that has booted (scripts/prepare-data.sh runs it before every boot from a
 // computer): what the system has made since is kept, except where it says otherwise.
-// lockscreen leaves the phone's lock screen as the firmware has it.
-func prepareData(root, ikernel string, lockscreen bool, islandFill string) error {
+// lockscreen leaves the phone's lock screen as the firmware has it. remotePairing brings
+// back RemotePairing's daemon on an iPhone (see launchd.go).
+func prepareData(root, ikernel string, lockscreen bool, islandFill string, remotePairing bool) error {
 	vision := isVision(root)
 	if vision {
 		if err := checkVisionRoot(root); err != nil {
@@ -177,7 +178,14 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string) error
 	if err := ensureOwnJobs(root); err != nil {
 		return err
 	}
-	return disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"), isWatch(root))
+	var restored map[string]bool
+	if remotePairing && phoneRoot(root) {
+		restored = map[string]bool{remotePairingLabel: true}
+	}
+	if err := syncRestoredJobs(root, restored); err != nil {
+		return err
+	}
+	return disableDaemonsBut(filepath.Join(v, "db/com.apple.xpc.launchd"), isWatch(root), restored)
 }
 
 const (
@@ -674,7 +682,8 @@ func checkDiskHeader(image string) error {
 }
 
 // disableDaemons turns off daemons backed by hardware drivers or sockets that do not exist
-// here (SEP FairPlay DRM, IOWatchdog, NVMe panic log, CoreDevice TCP pairing): leaving them
+// here (SEP FairPlay DRM, IOWatchdog, NVMe panic log, CoreDevice TCP pairing unless
+// -remotepairing brings it back): leaving them
 // enabled makes launchd hold their MachServices while respawning them every 10 s, stalling
 // clients such as appstored (45 s SystemAppMigrator timeout) and generating crash loops
 // during boot. Labels the system has disabled itself are kept.
@@ -953,6 +962,7 @@ func dataCmd(args []string) error {
 	ikernel := fl.String("ikernel", "", "ikernel, which runs the firmware's newfs_apfs for the disk")
 	lockscreen := fl.Bool("lockscreen", false, "keep the phone's lock screen")
 	islandFill := fl.String("island-fill", "no", "yes, no, or keep: draw the idle Dynamic Island pill in SpringBoard")
+	remotePairing := fl.Bool("remotepairing", false, "restore the iPhone's RemotePairing listener at boot")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
@@ -971,7 +981,7 @@ func dataCmd(args []string) error {
 	if *ikernel == "" {
 		usage()
 	}
-	if err := prepareData(*root, *ikernel, *lockscreen, *islandFill); err != nil {
+	if err := prepareData(*root, *ikernel, *lockscreen, *islandFill, *remotePairing); err != nil {
 		return err
 	}
 	clearSetAside(*root)

@@ -1363,7 +1363,7 @@ func TestPrepareDataMalformedManagedGlobalPrefs(t *testing.T) {
 		if err := os.WriteFile(path, bad, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := prepareData(root, "", false, "no"); err != nil {
+		if err := prepareData(root, "", false, "no", false); err != nil {
 			t.Fatalf("prepareData failed on malformed prefs %q: %v", bad, err)
 		}
 		if got, err := os.ReadFile(path); err != nil || string(got) != string(bad) {
@@ -1384,7 +1384,7 @@ func TestPrepareDataMalformedManagedGlobalPrefs(t *testing.T) {
 	if err := os.Mkdir(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareData(root, "", false, "no"); err == nil {
+	if err := prepareData(root, "", false, "no", false); err == nil {
 		t.Fatal("prepareData succeeded when .GlobalPreferences.plist is a directory")
 	} else if errors.Is(err, errMalformedManagedGlobalPrefs) {
 		t.Fatalf("I/O error was misclassified as malformed: %v", err)
@@ -1649,7 +1649,7 @@ func TestPrepareDataPreservesCoreAnimationPrefs(t *testing.T) {
 		}
 	}
 
-	if err := prepareData(root, "", false, "no"); err != nil {
+	if err := prepareData(root, "", false, "no", false); err != nil {
 		t.Fatalf("prepareData: %v", err)
 	}
 
@@ -1719,7 +1719,7 @@ func TestPrepareDataPreservesCoreAnimationPrefs(t *testing.T) {
 		if err := os.WriteFile(badPath, bad, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := prepareData(badRoot, "", false, "no"); err != nil {
+		if err := prepareData(badRoot, "", false, "no", false); err != nil {
 			t.Fatalf("prepareData failed on malformed Core Animation prefs %q: %v", bad, err)
 		}
 		if gotRaw, err := os.ReadFile(badPath); err != nil || string(gotRaw) != string(bad) {
@@ -1740,7 +1740,7 @@ func TestPrepareDataPreservesCoreAnimationPrefs(t *testing.T) {
 	if err := os.Mkdir(ioPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareData(ioRoot, "", false, "no"); err == nil {
+	if err := prepareData(ioRoot, "", false, "no", false); err == nil {
 		t.Fatal("prepareData succeeded when com.apple.coreanimation.plist is a directory")
 	} else if errors.Is(err, errMalformedManagedCoreAnimationPrefs) {
 		t.Fatalf("I/O error was misclassified as malformed: %v", err)

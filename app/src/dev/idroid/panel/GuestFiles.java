@@ -49,20 +49,20 @@ final class GuestFiles {
     // The visionOS compositor and input driver depend on a matching shared
     // cache and registry. Complete both checks before starting the GPU.
     static boolean prepareVision(Context c, File root) {
-        if (!daemonJobs(c, root, false, null, null) || !registry(c, root)) return false;
+        if (!daemonJobs(c, root, false, null, null, false) || !registry(c, root)) return false;
         shallowFramebuffer(root);
         timeZone(root, Device.VISION);
         return true;
     }
 
     static void install(Context c, File root, boolean enableCamera, boolean enablePackages,
-            boolean islandFill, boolean lockScreen) {
+            boolean islandFill, boolean lockScreen, boolean remotePairing) {
         Device device = Device.current(c);
         if (device == Device.MAC) {
             copyCached(c, "assets/audio-mac/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
             copyCached(c, "assets/daemons-mac/", new File(root, "usr/libexec"));
             appCryptex(c, root, device);
-            daemonJobs(c, root, false, null, null);
+            daemonJobs(c, root, false, null, null, false);
             timeZone(root, device);
             registry(c, root);
             return;
@@ -83,7 +83,7 @@ final class GuestFiles {
             timeZone(root, device);
             // fwprep's part of an update all the same: its daemon lists and the cache's code
             // patches for a root an older build prepared (iDroid's own jobs it leaves out there).
-            daemonJobs(c, root, false, null, null);
+            daemonJobs(c, root, false, null, null, false);
             registry(c, root);
             return;
         }
@@ -112,7 +112,8 @@ final class GuestFiles {
         // fwprep job still cleans up any legacy synthetic entries from older boots.
         boolean jobsReady = daemonJobs(c, root, false,
                 device == Device.PHONE ? (islandFill ? "yes" : "no") : null,
-                device == Device.PHONE ? (lockScreen ? "yes" : "no") : null);
+                device == Device.PHONE ? (lockScreen ? "yes" : "no") : null,
+                device == Device.PHONE && remotePairing);
         if (!jobsReady && CarPlay.enabled(c)) {
             Log.w(TAG, "CarPlay disabled for this boot: the guest services could not be prepared");
             CarPlay.stop();
@@ -491,7 +492,8 @@ final class GuestFiles {
      * a root needs (an older prune version, a missing stamp, iDroid's jobs, the guest daemons
      * present) and changes nothing where it is current, so it runs before every boot.
      */
-    private static boolean daemonJobs(Context c, File root, boolean packages, String islandFill, String lockScreen) {
+    private static boolean daemonJobs(Context c, File root, boolean packages, String islandFill, String lockScreen,
+            boolean remotePairing) {
         if (!new File(root, "System/Library/xpc/launchd.plist").exists()
                 && !new File(root, "System/Library/xpc/launchd.plist.orig").exists()) return false;
         try {
@@ -505,6 +507,7 @@ final class GuestFiles {
             if (packages) command.add("-packages");
             if (Device.current(c) == Device.VISION) command.add("-vision");
             if (CarPlay.enabled(c)) command.add("-carplay");
+            if (remotePairing) command.add("-remotepairing");
             if (Device.current(c) == Device.PHONE && Device.WATCH.installed(c))
                 command.add("-watch-companion");
             if (islandFill != null) {

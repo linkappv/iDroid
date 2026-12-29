@@ -8,6 +8,8 @@
 # code), run here on the device as the owner of the root. It keeps what a boot has made
 # since, and runs before every boot from a computer (run.sh, boot.sh, demo.sh).
 # IDROID_LOCKSCREEN=1 leaves the phone's lock screen.
+# IDROID_REMOTEPAIRING=1 brings back RemotePairing's daemon (com.apple.dt.remotepairingdeviced;
+# still loopback-only, see docs/development.md).
 # With IDROID_TARGET=local it is this machine's fwprep (build/host), on this machine's root.
 set -e
 cd "$(dirname "$0")/.."
@@ -18,14 +20,16 @@ case "${IDROID_ISLAND_FILL:-}" in
   keep)  island_arg="-island-fill keep" ;;
   no)    island_arg="-island-fill no" ;;
 esac
+rp_arg=""
+[ -n "${IDROID_REMOTEPAIRING:-}" ] && rp_arg="-remotepairing"
 if [ "${IDROID_TARGET:-shell}" = local ]; then
   # Run directly, not through dsh: the directory's path may have spaces.
   scripts/build-fwprep.sh host
   mkdir -p "$DEV"
   dput build/host/fwprep "$DEV/fwprep"
-  exec "$DEV/fwprep" data -root "$D/root" -ikernel "$IK" ${IDROID_LOCKSCREEN:+-lockscreen} $island_arg
+  exec "$DEV/fwprep" data -root "$D/root" -ikernel "$IK" ${IDROID_LOCKSCREEN:+-lockscreen} $island_arg $rp_arg
 fi
 scripts/build-fwprep.sh android
 dsh "mkdir -p $DEV"
 dput build/android/fwprep $DEV/fwprep
-dsh "$DEV/fwprep data -root $D/root -ikernel $IK ${IDROID_LOCKSCREEN:+-lockscreen} $island_arg"
+dsh "$DEV/fwprep data -root $D/root -ikernel $IK ${IDROID_LOCKSCREEN:+-lockscreen} $island_arg $rp_arg"

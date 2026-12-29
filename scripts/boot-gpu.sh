@@ -101,9 +101,11 @@ if [ -z "$IDROID_ISLAND_SCRATCH" ]; then
     [ -n "$IDROID_ISLAND_FILL" ] && island_arg=yes
     pkg_arg=""
     [ -n "$IDROID_ISLAND_PACKAGES" ] && pkg_arg="-packages"
+    rp_arg=""
+    [ -n "$IDROID_REMOTEPAIRING" ] && rp_arg="-remotepairing"
     "$REPO/scripts/build-fwprep.sh" android >/dev/null
     dput "$REPO/build/android/fwprep" "$DEV/fwprep"
-    adb shell "$DEV/fwprep job -root $D/root $pkg_arg -island-fill $island_arg" >/dev/null
+    adb shell "$DEV/fwprep job -root $D/root $pkg_arg $rp_arg -island-fill $island_arg" >/dev/null
 fi
 if [ -n "$GPU" ]; then
     adb shell "mkdir -p $B/_CodeSignature"

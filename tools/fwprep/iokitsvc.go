@@ -265,9 +265,15 @@ func writePackageServices(path string, want []byte) error {
 	return writeFileAtomic(path, want)
 }
 
-func restoredOnDemand(job map[string]any) bool {
+// prepareRestoredJob keeps a restored job's Mach services. RunAtLoad goes except for
+// RemotePairing's daemon, which has to be running at boot to listen on its TCP port:
+// no local client asks for it. KeepAlive and LaunchEvents go so a daemon that fails here
+// cannot respawn at boot.
+func prepareRestoredJob(job map[string]any, label string) bool {
 	before := len(job)
-	delete(job, "RunAtLoad")
+	if label != remotePairingLabel {
+		delete(job, "RunAtLoad")
+	}
 	delete(job, "KeepAlive")
 	delete(job, "LaunchEvents")
 	return len(job) != before
@@ -324,7 +330,7 @@ func syncRestoredJobs(root string, restored map[string]bool) error {
 			if isPackageJobKey(key) {
 				continue
 			}
-			if restoredOnDemand(job) {
+			if prepareRestoredJob(job, label) {
 				changed = true
 			}
 			have[label] = true
@@ -353,7 +359,7 @@ func syncRestoredJobs(root string, restored map[string]bool) error {
 			if !restored[label] || have[label] {
 				continue
 			}
-			restoredOnDemand(job)
+			prepareRestoredJob(job, label)
 			lds[key] = job
 			have[label] = true
 			changed = true
