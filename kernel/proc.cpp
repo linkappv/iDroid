@@ -1682,6 +1682,18 @@ static void clear_assumed_identity();
     const char* base = strrchr(resolved, '/');
     prctl(PR_SET_NAME, base ? base + 1 : resolved, 0, 0, 0);
     log_program(base ? base + 1 : resolved);
+    if (log_on(Log::kMdns) &&
+        (!strcmp(resolved, "/usr/sbin/mDNSResponder") ||
+         !strcmp(resolved, "/usr/libexec/remotepairingdeviced") ||
+         !strcmp(resolved, "/Applications/Preferences.app/Preferences")))
+      logf("mdns: exec %s pid %d", resolved, self().pid);
+    if (log_on(Log::kMdns) && !strcmp(resolved, "/usr/libexec/idroid-daemon")) {
+      bool no_xpc = false;
+      for (int i = 0; i < nenv; ++i)
+        if (!strcmp(envp[i], "IDROID_DNSSD_XPC=0")) no_xpc = true;
+      logf("mdns: exec idroid-daemon pid %d IDROID_DNSSD_XPC=0:%s", self().pid,
+           no_xpc ? "yes" : "no");
+    }
     ipc::set_task_comm(ipc::current_task(), base ? base + 1 : resolved);
     // A simulated headset can present plain black frames for many seconds
     // before Home exists. Tell the panel when these two system apps start.
@@ -1936,6 +1948,11 @@ void on_exit(int status) {
   if (g) {
     if (self().pid == 1 || log_on(Log::kLoad))
       logf("ikernel: pid %d (%s) exits, status %#x", self().pid, self().path, status);
+    if (log_on(Log::kMdns) &&
+        (!strcmp(self().path, "/usr/sbin/mDNSResponder") ||
+         !strcmp(self().path, "/usr/libexec/remotepairingdeviced") ||
+         !strcmp(self().path, "/Applications/Preferences.app/Preferences")))
+      logf("mdns: exit %s pid %d status %#x", self().path, self().pid, status);
     if (Table::TweakDaemon* daemon =
             self().tweak_injected && self().tweak_daemon ? &g->tweak_daemons[self().tweak_daemon - 1] : nullptr) {
       // launchd starts a crashed daemon again; one that crashes with tweaks every time

@@ -2,7 +2,7 @@
 
 // ikernel: runs one iOS program from the firmware root with this process as its kernel.
 //
-//   ikernel --root DIR [--direct-lookup] [--log trap,missing,load,vm,path] [-e KEY=VALUE]... /guest/path [args...]
+//   ikernel --root DIR [--direct-lookup] [--log trap,missing,load,vm,path,mdns] [-e KEY=VALUE]... /guest/path [args...]
 #include <cstdint>
 #include <dirent.h>
 #include <signal.h>
@@ -67,7 +67,7 @@ namespace {
 
 void usage() {
   fprintf(stderr,
-          "usage: ikernel --root DIR [--direct-lookup] [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
+          "usage: ikernel --root DIR [--direct-lookup] [--log trap,missing,load,vm,path,mdns] [-e KEY=VALUE]... "
           "[--device-model MODEL] [--phone-display WxH@SCALE] [--dynamic-island activities|always] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--glass-lead US] [--home-cores] [--adaptive-phase] [--no-frame-pace] [--serial SERIAL] [--packages] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
           "[--bluetooth-socket PATH] [--carplay-bluetooth] [--carplay] [--remotepairing] [--casefold-volume PATH] "
           "[--scratch DIR] [--pacga-trap] [--rcv-spin US] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
@@ -83,7 +83,7 @@ uint32_t parse_log(const char* s) {
   struct { const char* n; Log l; } kNames[] = {
       {"trap", Log::kTrap}, {"missing", Log::kMissing}, {"load", Log::kLoad},
       {"vm", Log::kVm}, {"path", Log::kPath}, {"enter", Log::kEnter}, {"caller", Log::kCaller},
-      {"frames", Log::kFrames}};
+      {"frames", Log::kFrames}, {"mdns", Log::kMdns}};
   char buf[256];
   snprintf(buf, sizeof buf, "%s", s);
   char* save = nullptr;

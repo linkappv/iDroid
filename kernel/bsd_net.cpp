@@ -110,6 +110,70 @@ namespace d = idroid::darwin;
 
 Sys host(long r) { return r < 0 ? Sys::fail(d::err(errno)) : Sys::ok(static_cast<uint64_t>(r)); }
 
+// --log mdns: what mDNSResponder's sockets do and which mDNS packets cross them, to see why a
+// Bonjour browse (such as the RemotePairing pairing page) finds no hosts.
+bool mdns_proc() { return log_on(Log::kMdns) && !strcmp(g_exe_path, "/usr/sbin/mDNSResponder"); }
+
+const char* mdns_result(const Sys& r) {
+  static thread_local char buf[32];
+  if (r.err) snprintf(buf, sizeof buf, "err=%d", r.err);
+  else snprintf(buf, sizeof buf, "ok=%lld", static_cast<long long>(r.v0));
+  return buf;
+}
+
+std::string mdns_addr(const sockaddr_storage& ss, socklen_t len) {
+  char ip[INET6_ADDRSTRLEN] = "?";
+  char out[96];
+  if (ss.ss_family == AF_INET && len >= sizeof(sockaddr_in)) {
+    const auto& a = reinterpret_cast<const sockaddr_in&>(ss);
+    inet_ntop(AF_INET, &a.sin_addr, ip, sizeof ip);
+    snprintf(out, sizeof out, "%s:%u", ip, ntohs(a.sin_port));
+    return out;
+  }
+  if (ss.ss_family == AF_INET6 && len >= sizeof(sockaddr_in6)) {
+    const auto& a = reinterpret_cast<const sockaddr_in6&>(ss);
+    inet_ntop(AF_INET6, &a.sin6_addr, ip, sizeof ip);
+    snprintf(out, sizeof out, "[%s%%%u]:%u", ip, a.sin6_scope_id, ntohs(a.sin6_port));
+    return out;
+  }
+  snprintf(out, sizeof out, "family=%u", ss.ss_family);
+  return out;
+}
+
+// The Linux-format control messages control_to_host built for a sendmsg.
+std::string mdns_control(const std::vector<uint8_t>& control) {
+  struct PktInfo4 { int32_t ifindex; in_addr spec_dst; in_addr addr; };
+  struct PktInfo6 { in6_addr addr; uint32_t ifindex; };
+  constexpr int kLinuxIpPktInfo = 8, kLinuxIpv6PktInfo = 50;
+  std::string s;
+  for (size_t off = 0; off + sizeof(cmsghdr) <= control.size();) {
+    const auto* c = reinterpret_cast<const cmsghdr*>(control.data() + off);
+    if (c->cmsg_len < sizeof(cmsghdr) || off + c->cmsg_len > control.size()) break;
+    char item[128];
+    if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == kLinuxIpPktInfo &&
+        c->cmsg_len >= CMSG_LEN(sizeof(PktInfo4))) {
+      PktInfo4 pi{};
+      memcpy(&pi, CMSG_DATA(c), sizeof pi);
+      char src[INET_ADDRSTRLEN] = "?";
+      inet_ntop(AF_INET, &pi.spec_dst, src, sizeof src);
+      snprintf(item, sizeof item, " pktinfo{if=%d,src=%s}", pi.ifindex, src);
+    } else if (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == kLinuxIpv6PktInfo &&
+               c->cmsg_len >= CMSG_LEN(sizeof(PktInfo6))) {
+      PktInfo6 pi{};
+      memcpy(&pi, CMSG_DATA(c), sizeof pi);
+      char src[INET6_ADDRSTRLEN] = "?";
+      inet_ntop(AF_INET6, &pi.addr, src, sizeof src);
+      snprintf(item, sizeof item, " pktinfo6{if=%u,src=%s}", pi.ifindex, src);
+    } else {
+      snprintf(item, sizeof item, " cmsg{%d,%d,%llu}", c->cmsg_level, c->cmsg_type,
+               static_cast<unsigned long long>(c->cmsg_len));
+    }
+    s += item;
+    off += CMSG_ALIGN(c->cmsg_len);
+  }
+  return s;
+}
+
 bool zero_guest(uint64_t dst, size_t n) {
   static constexpr uint8_t kZeros[256] = {};
   while (n > 0) {
@@ -3234,6 +3298,12 @@ Sys bind_guest(int fd, Address& addr) {
   auto ordinary = [&] {
     Sys res = host(addr.bind_host(fd));
     if (!res.err && !addr.daemon_host_path.empty()) chmod(addr.daemon_host_path.c_str(), 0600);
+    if (mdns_proc()) {
+      auto route = network_route();
+      ILOG(kMdns, "mdns bind fd=%d %s -> %s (en0=%08x host_if=%u)", fd,
+           mdns_addr(addr.storage, addr.len).c_str(), mdns_result(res), route.addr,
+           default_host_ifindex());
+    }
     return res;
   };
   const bool is_airplay = !strcmp(g_exe_path, "/usr/libexec/airplayd");
@@ -3452,7 +3522,12 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
       if (r < 0 && !h.name && net_lo_reconnect(fd)) r = do_sendmsg();
     }
     finish_socket_epipe(send_mode, r);
-    return send_result(fd, peer, h.name != 0, dgram, r, size);
+    Sys res = send_result(fd, peer, h.name != 0, dgram, r, size);
+    if (mdns_proc())
+      ILOG(kMdns, "mdns sendmsg fd=%d dst=%s len=%zu ctrl=[%s ] -> %s", fd,
+           h.name ? mdns_addr(peer.storage, peer.len).c_str() : "(connected)", size,
+           mdns_control(control).c_str(), mdns_result(res));
+    return res;
   }
   if (is_icmp_v4_fd(fd)) {
     size_t total_cap = 0;
@@ -3523,7 +3598,10 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
       if (prepared) r = do_recvmsg();
     }
   }
-  if (r < 0) return Sys::fail(d::err(errno));
+  if (r < 0) {
+    if (mdns_proc()) ILOG(kMdns, "mdns recvmsg fd=%d -> errno=%d", fd, errno);
+    return Sys::fail(d::err(errno));
+  }
   if (r >= 8 && icmp6_rx) {
     uint8_t hdr8[8] = {};
     size_t got = 0;
@@ -3589,6 +3667,10 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     cleanup_received();
     return Sys::fail(d::EFAULT_);
   }
+  if (mdns_proc())
+    ILOG(kMdns, "mdns recvmsg fd=%d from=%s len=%zd flags=%#x ctrl_len=%u", fd,
+         h.name ? mdns_addr(peer.storage, peer.len).c_str() : "(no name)", r, h.flags,
+         h.control_len);
   return Sys::ok(r);
 }
 
@@ -3628,7 +3710,11 @@ Sys open_socket(int domain, int type, int protocol) {
       if (type == SOCK_STREAM) set_tcp_unconnected(fd, true);
     }
     if (fd >= 0 && type == SOCK_STREAM) kevent::socket_waiting(fd);
-    return host(fd);
+    Sys res = host(fd);
+    if (mdns_proc())
+      ILOG(kMdns, "mdns socket domain=%d type=%d protocol=%d -> %s", domain, type, protocol,
+           mdns_result(res));
+    return res;
   }
   // AF_MULTIPATH: MPTCP, which assistantd's Siri server connection insists on (it never falls
   // back to TCP). One TCP subflow is all the host gives: a dual-stack socket, as the
@@ -4109,8 +4195,17 @@ Sys mcast_group_option(int fd, bool get, bool join, uint64_t addr, uint64_t len)
     if (mr.imr_multiaddr.s_addr == htonl(0xe00000fb) && (!gif || gif == kInterfaceIndex)) {
       if (auto link = wifi::carplay_link()) mr.imr_address.s_addr = link.local;
     }
-    return host(setsockopt(fd, IPPROTO_IP, join ? 35 /*IP_ADD_MEMBERSHIP*/ : 36 /*IP_DROP_MEMBERSHIP*/,
-                           &mr, sizeof mr));
+    Sys res = host(setsockopt(fd, IPPROTO_IP, join ? 35 /*IP_ADD_MEMBERSHIP*/ : 36 /*IP_DROP_MEMBERSHIP*/,
+                              &mr, sizeof mr));
+    if (mdns_proc()) {
+      char group[INET_ADDRSTRLEN] = "?", iface[INET_ADDRSTRLEN] = "0.0.0.0";
+      inet_ntop(AF_INET, &mr.imr_multiaddr, group, sizeof group);
+      in_addr ia{mr.imr_address};
+      inet_ntop(AF_INET, &ia, iface, sizeof iface);
+      ILOG(kMdns, "mdns %s IPv4 group=%s guest_if=%u host_if=%d addr=%s -> %s",
+           join ? "join" : "drop", group, gif, mr.imr_ifindex, iface, mdns_result(res));
+    }
+    return res;
   }
   if (fam == 30) {  // Darwin AF_INET6 (sin6_addr at +8)
     ipv6_mreq mr6{};
@@ -4120,8 +4215,15 @@ Sys mcast_group_option(int fd, bool get, bool join, uint64_t addr, uint64_t len)
       mr6.ipv6mr_multiaddr.s6_addr[3] = 0;
     }
     mr6.ipv6mr_interface = static_cast<int>(hif);
-    return host(setsockopt(fd, IPPROTO_IPV6, join ? 20 /*IPV6_ADD_MEMBERSHIP*/ : 21 /*IPV6_DROP_MEMBERSHIP*/,
-                           &mr6, sizeof mr6));
+    Sys res = host(setsockopt(fd, IPPROTO_IPV6, join ? 20 /*IPV6_ADD_MEMBERSHIP*/ : 21 /*IPV6_DROP_MEMBERSHIP*/,
+                              &mr6, sizeof mr6));
+    if (mdns_proc()) {
+      char group[INET6_ADDRSTRLEN] = "?";
+      inet_ntop(AF_INET6, &mr6.ipv6mr_multiaddr, group, sizeof group);
+      ILOG(kMdns, "mdns %s IPv6 group=%s guest_if=%u host_if=%d -> %s",
+           join ? "join" : "drop", group, gif, mr6.ipv6mr_interface, mdns_result(res));
+    }
+    return res;
   }
   return Sys::fail(d::EAFNOSUPPORT_);
 }
@@ -4521,7 +4623,15 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
         } else {
           if (!copy_in(&mr.imr_address, a[3], 4)) return Sys::fail(d::EFAULT_);
         }
-        return host(setsockopt(fd, IPPROTO_IP, 32 /*IP_MULTICAST_IF*/, &mr, sizeof mr));
+        Sys res = host(setsockopt(fd, IPPROTO_IP, 32 /*IP_MULTICAST_IF*/, &mr, sizeof mr));
+        if (mdns_proc()) {
+          char iface[INET_ADDRSTRLEN] = "0.0.0.0";
+          in_addr ia{mr.imr_address};
+          inet_ntop(AF_INET, &ia, iface, sizeof iface);
+          ILOG(kMdns, "mdns IP_MULTICAST_IF fd=%d addr=%s ifindex=%d -> %s", fd, iface,
+               mr.imr_ifindex, mdns_result(res));
+        }
+        return res;
       }
       case 10:
       case 11: {  // Darwin IP_MULTICAST_TTL (10) / IP_MULTICAST_LOOP (11)
@@ -4552,7 +4662,16 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
         if (mr.imr_multiaddr.s_addr == htonl(0xe00000fb) && !mr.imr_address.s_addr) {
           if (auto link = wifi::carplay_link()) mr.imr_address.s_addr = link.local;
         }
-        return host(setsockopt(fd, IPPROTO_IP, (opt == 12) ? 35 : 36, &mr, sizeof mr));
+        Sys res = host(setsockopt(fd, IPPROTO_IP, (opt == 12) ? 35 : 36, &mr, sizeof mr));
+        if (mdns_proc()) {
+          char group[INET_ADDRSTRLEN] = "?", iface[INET_ADDRSTRLEN] = "0.0.0.0";
+          inet_ntop(AF_INET, &mr.imr_multiaddr, group, sizeof group);
+          in_addr ia{mr.imr_address};
+          inet_ntop(AF_INET, &ia, iface, sizeof iface);
+          ILOG(kMdns, "mdns %s IPv4 group=%s addr=%s -> %s", opt == 12 ? "join" : "drop",
+               group, iface, mdns_result(res));
+        }
+        return res;
       }
       case 7:   // Darwin IP_RECVDSTADDR (XNU bsd/netinet/in.h) -> Linux IP_PKTINFO (8)
       case 20:  // Darwin IP_RECVIF (XNU bsd/netinet/in.h) -> Linux IP_PKTINFO (8)
@@ -4645,7 +4764,11 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
           return host(setsockopt(fd, IPPROTO_IPV6, 76, &be, sizeof be));
         }
         int if_host = static_cast<int>(hif);
-        return host(setsockopt(fd, IPPROTO_IPV6, 17, &if_host, sizeof if_host));
+        Sys res = host(setsockopt(fd, IPPROTO_IPV6, 17, &if_host, sizeof if_host));
+        if (mdns_proc())
+          ILOG(kMdns, "mdns IPV6_MULTICAST_IF fd=%d guest_if=%u host_if=%d -> %s", fd, gif,
+               if_host, mdns_result(res));
+        return res;
       }
       case 10:
       case 11: {  // Darwin IPV6_MULTICAST_HOPS (10) / IPV6_MULTICAST_LOOP (11)
@@ -4679,7 +4802,14 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
         uint32_t gif = 0;
         memcpy(&gif, raw + 16, 4);
         mr6.ipv6mr_interface = static_cast<int>(guest_ifindex_to_host(gif));
-        return host(setsockopt(fd, IPPROTO_IPV6, (opt == 12) ? 20 : 21, &mr6, sizeof mr6));
+        Sys res = host(setsockopt(fd, IPPROTO_IPV6, (opt == 12) ? 20 : 21, &mr6, sizeof mr6));
+        if (mdns_proc()) {
+          char group[INET6_ADDRSTRLEN] = "?";
+          inet_ntop(AF_INET6, &mr6.ipv6mr_multiaddr, group, sizeof group);
+          ILOG(kMdns, "mdns %s IPv6 group=%s guest_if=%u host_if=%d -> %s",
+               opt == 12 ? "join" : "drop", group, gif, mr6.ipv6mr_interface, mdns_result(res));
+        }
+        return res;
       }
       case kDarwinIpv62292HopLimit:  // Darwin IPV6_2292HOPLIMIT (20, XNU bsd/netinet6/in6.h)
       case kDarwinIpv6RecvHopLimit:  // Darwin IPV6_RECVHOPLIMIT (37, XNU bsd/netinet6/in6.h)
@@ -6220,7 +6350,7 @@ Sys resolve4(const uint64_t* a) {
   return Sys::ok();
 }
 
-bool net_call(int n, const uint64_t* a, Sys* out) {
+static bool net_call_inner(int n, const uint64_t* a, Sys* out) {
   if (n >= B___nexus_open && n <= B___channel_set_opt)
     return bluetooth::audio::call(g_exe_path, n, a, out);
   int fd = a[0];
@@ -6416,6 +6546,13 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         return true;
       }
       *out = host(r);
+      if (mdns_proc() && recv) {
+        if (r >= 0)
+          ILOG(kMdns, "mdns recvfrom fd=%d from=%s len=%zd", fd,
+               dst ? mdns_addr(addr.storage, addr.len).c_str() : "(no name)", r);
+        else
+          ILOG(kMdns, "mdns recvfrom fd=%d -> %s", fd, mdns_result(*out));
+      }
       return true;
     }
     case B_sendto: case B_sendto_nocancel: {
@@ -6515,7 +6652,12 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         }
         finish_socket_epipe(send_mode, r);
       }
-      *out = e ? Sys::fail(e) : send_result(fd, addr, a[4] != 0, dgram, r, a[2]);
+      Sys res = e ? Sys::fail(e) : send_result(fd, addr, a[4] != 0, dgram, r, a[2]);
+      if (mdns_proc())
+        ILOG(kMdns, "mdns sendto fd=%d dst=%s len=%llu -> %s", fd,
+             a[4] ? mdns_addr(addr.storage, addr.len).c_str() : "(connected)",
+             static_cast<unsigned long long>(a[2]), mdns_result(res));
+      *out = res;
       return true;
     }
     case B_sendmsg: case B_sendmsg_nocancel: case B_recvmsg: case B_recvmsg_nocancel: {
@@ -6579,5 +6721,21 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
     case B_necp_client_action: *out = necp_action(a); return true;
     default: return false;
   }
+}
+
+bool net_call(int n, const uint64_t* a, Sys* out) {
+  Sys r{};
+  bool handled = net_call_inner(n, a, &r);
+  if (handled && mdns_proc()) {
+    const char* name =
+        n >= 0 && n < static_cast<int>(std::size(kBsd)) && kBsd[n].name ? kBsd[n].name : "?";
+    ILOG(kMdns, "mdns %s(fd=%lld, a1=%#llx, a2=%#llx, a3=%#llx, a4=%#llx, a5=%#llx) -> %s",
+         name, static_cast<long long>(a[0]), static_cast<unsigned long long>(a[1]),
+         static_cast<unsigned long long>(a[2]), static_cast<unsigned long long>(a[3]),
+         static_cast<unsigned long long>(a[4]), static_cast<unsigned long long>(a[5]),
+         mdns_result(r));
+  }
+  *out = r;
+  return handled;
 }
 }  // namespace idroid::trap

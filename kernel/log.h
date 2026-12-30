@@ -18,6 +18,7 @@ enum class Log : uint32_t {
   kCaller = 1u << 6,   // with trap: the guest return address of each call
   kFrames = 1u << 7,   // the display: swaps a second and how long each waited for its picture;
                        // a moving finger's samples a second and how they were spaced
+  kMdns = 1u << 8,     // mDNSResponder's sockets, multicast groups and mDNS packets
 };
 
 extern uint32_t g_log_mask;
