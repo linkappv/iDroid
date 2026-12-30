@@ -12,6 +12,8 @@ def startup():
     return r"""
 #include <assert.h>
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 static int busy, attempts, published, listeners;
 static void (*retry)(void *);
 #define NSEC_PER_SEC 1000000000ull

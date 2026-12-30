@@ -199,7 +199,11 @@ RemotePairing's daemon; the app gets the same option from a `--remotepairing` li
 ### Experimental RemotePairing
 
 With `--remotepairing` (or `IDROID_REMOTEPAIRING=1` for the shell scripts), an iPhone boot
-enables `com.apple.dt.remotepairingdeviced`, which listens on TCP port 49152 for RPPairing.
+enables `com.apple.dt.remotepairingdeviced`, which listens on TCP port 49152 for RPPairing,
+and leaves `com.apple.dnssd.service` with `mDNSResponder` so the Settings pairing page can
+browse Bonjour for a host advertising `_remotepairing-pairable-host._tcp` (iOS 27's
+on-device pairing; the host shows a 6-digit code). Discovery needs the Android app's Local
+network permission and a host reachable on the same Wi-Fi with multicast.
 The listener stays bound to loopback like every other guest socket, but `adbd` connects from
 Android's own loopback, so a host reaches it through a forward:
 
@@ -210,7 +214,8 @@ adb forward tcp:14915 tcp:49152
 
 Point a RemotePairing client at localhost port 14915. `com.apple.remoted` and
 `com.apple.cloudpaird` remain disabled, and developer mode stays on as on every iDroid boot.
-Remove the option and boot again to disable the daemon. This path is untested on device.
+Remove the option and boot again to disable the daemon and hand `com.apple.dnssd.service`
+back to `idroid-dns`. This path is untested on device.
 
 ### Shared cache patches (`tools/fwprep/cache.go`)
 

@@ -898,6 +898,10 @@ func daemonJob(takeDnssd bool) map[string]any {
 	}
 	if takeDnssd {
 		job["MachServices"] = map[string]any{"com.apple.dnssd.service": true}
+	} else {
+		// The embedded DNS-SD listener registers com.apple.dnssd.service; skip it when
+		// mDNSResponder keeps the name (guest/dns/idroid-dns.c).
+		job["EnvironmentVariables"] = map[string]any{"IDROID_DNSSD_XPC": "0"}
 	}
 	return job
 }
@@ -936,9 +940,17 @@ func cellularJob() map[string]any {
 }
 
 // Bump whenever daemonJob, installerJob, locationJob, cellularJob, or the DNS job definition changes.
-const ownJobsStampVersion = "own-v4"
+const ownJobsStampVersion = "own-v5"
 
-func ownJobsStamp(root string, st os.FileInfo) string {
+// mdnsKeepsDnssd reports the optional mode in which mDNSResponder keeps
+// com.apple.dnssd.service. The experimental RemotePairing boot asks for it: the pairing page
+// in Settings browses Bonjour services, which idroid-dns does not answer
+// (guest/dns/idroid-dns.c).
+func mdnsKeepsDnssd(keep []bool) bool {
+	return len(keep) > 0 && keep[0]
+}
+
+func ownJobsStamp(root string, st os.FileInfo, keepDnssd ...bool) string {
 	_, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon"))
 	_, instErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-installd"))
 	_, dnsErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
@@ -948,14 +960,14 @@ func ownJobsStamp(root string, st os.FileInfo) string {
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
 		ino = sys.Ino
 	}
-	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t size=%d mtime=%d ino=%d\n",
-		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
+	return fmt.Sprintf("%s mdns-dnssd=%t daemon=%t inst=%t dns=%t loc=%t cell=%t size=%d mtime=%d ino=%d\n",
+		ownJobsStampVersion, mdnsKeepsDnssd(keepDnssd), daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
 }
 
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
 // missing or differ (`fwprep data`, and `fwprep job`, which the app runs before each boot).
 // pruneLaunchdCache puts them in too when it makes the cache again from the firmware's.
-func ensureOwnJobs(root string) error {
+func ensureOwnJobs(root string, keepDnssd ...bool) error {
 	if isWatch(root) || isVision(root) {
 		return nil // No guest daemons built for these platforms.
 	}
@@ -969,7 +981,7 @@ func ensureOwnJobs(root string) error {
 		return fmt.Errorf("read launchd.plist: %w", err)
 	}
 	ownStampPath := filepath.Join(xpcDir, ".launchd.own")
-	wantStamp := ownJobsStamp(root, st)
+	wantStamp := ownJobsStamp(root, st, keepDnssd...)
 	if b, err := os.ReadFile(ownStampPath); err == nil && string(b) == wantStamp && validBinaryPlist(cachePath) {
 		return nil
 	}
@@ -985,7 +997,7 @@ func ensureOwnJobs(root string) error {
 	if !ok {
 		return fmt.Errorf("launchd.plist has no LaunchDaemons")
 	}
-	if ownJobs(root, lds) {
+	if ownJobs(root, lds, keepDnssd...) {
 		out, err := plist.Marshal(doc, plist.BinaryFormat)
 		if err != nil {
 			return fmt.Errorf("marshal launchd.plist: %w", err)
@@ -994,7 +1006,7 @@ func ensureOwnJobs(root string) error {
 			return err
 		}
 		if st, err = os.Stat(cachePath); err == nil {
-			wantStamp = ownJobsStamp(root, st)
+			wantStamp = ownJobsStamp(root, st, keepDnssd...)
 		}
 	}
 	_ = writeFileAtomic(ownStampPath, []byte(wantStamp))
@@ -1004,18 +1016,23 @@ func ensureOwnJobs(root string) error {
 // ownJobs puts iDroid's jobs into a cache's LaunchDaemons. When the unified
 // /usr/libexec/idroid-daemon is staged (iOS, iPadOS, and tvOS), it replaces the
 // four legacy daemons (installd, dns, location, cellular) and takes over
-// com.apple.dnssd.service from mDNSResponder. Says whether anything changed.
-func ownJobs(root string, lds map[string]any) bool {
+// com.apple.dnssd.service from mDNSResponder, unless keepDnssd asks mDNSResponder to
+// keep it. Says whether anything changed.
+func ownJobs(root string, lds map[string]any, keepDnssd ...bool) bool {
 	changed := false
 	mdns, _ := lds[mdnsJobKey].(map[string]any)
 	services, _ := mdns["MachServices"].(map[string]any)
 	const service = "com.apple.dnssd.service"
+	keepOnMDNS := mdnsKeepsDnssd(keepDnssd)
 
 	if _, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon")); daemonErr == nil {
-		takeDnssd := services != nil
+		takeDnssd := services != nil && !keepOnMDNS
 		want := daemonJob(takeDnssd)
 		if takeDnssd && services[service] != nil {
 			delete(services, service)
+			changed = true
+		} else if keepOnMDNS && services != nil && services[service] == nil {
+			services[service] = true
 			changed = true
 		}
 		if !reflect.DeepEqual(lds[daemonJobKey], want) {
@@ -1050,7 +1067,7 @@ func ownJobs(root string, lds map[string]any) bool {
 		changed = true
 	}
 	_, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
-	if err == nil && services != nil {
+	if err == nil && services != nil && !keepOnMDNS {
 		// Started with the system, not by its first DNS-SD request: libc's lookups reach
 		// mDNSResponder through its own socket, and resolve only once idroid-dns has published
 		// en0's service with its server (guest/dns/idroid-dns.c).
@@ -1065,10 +1082,15 @@ func ownJobs(root string, lds map[string]any) bool {
 		changed = changed || services[service] != nil || !reflect.DeepEqual(lds[dnsJobKey], job)
 		delete(services, service)
 		lds[dnsJobKey] = job
-	} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
-		delete(lds, dnsJobKey)
-		services[service] = true
-		changed = true
+	} else {
+		if lds[dnsJobKey] != nil && services != nil {
+			delete(lds, dnsJobKey)
+			changed = true
+		}
+		if services != nil && (keepOnMDNS || os.IsNotExist(err)) && services[service] == nil {
+			services[service] = true
+			changed = true
+		}
 	}
 	// The location daemon (guest/location), where the app has put it there: it runs from the
 	// start and is started again unless it ended by itself (an iOS without the interface it
@@ -1350,11 +1372,12 @@ func jobCmd(args []string) (result error) {
 	if stageErr != nil || jobErr != nil || packagesErr != nil {
 		return errors.Join(packagesErr, stageErr, jobErr)
 	}
+	keepDnssd := *remotePairing && phoneRoot(*root)
 	if err := refreshCachePatches(*root); err != nil {
-		return errors.Join(err, ensureOwnJobs(*root))
+		return errors.Join(err, ensureOwnJobs(*root, keepDnssd))
 	}
 	if err := refreshSoftPacga(*root, pacgaByCore); err != nil {
-		return errors.Join(err, ensureOwnJobs(*root))
+		return errors.Join(err, ensureOwnJobs(*root, keepDnssd))
 	}
 	if !isWatch(*root) {
 		// Wi-Fi registration can retry next boot. A damaged preferences
@@ -1370,7 +1393,7 @@ func jobCmd(args []string) (result error) {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot set managed global preferences: %v\n", err)
 		}
 	}
-	if err := ensureOwnJobs(*root); err != nil {
+	if err := ensureOwnJobs(*root, keepDnssd); err != nil {
 		return err
 	}
 	// Once the cache is whole and made of the firmware's again, where it had to be: the jobs

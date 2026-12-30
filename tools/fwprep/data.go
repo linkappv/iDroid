@@ -175,7 +175,7 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string, remot
 	if err := pruneLaunchdCache(root); err != nil {
 		return err
 	}
-	if err := ensureOwnJobs(root); err != nil {
+	if err := ensureOwnJobs(root, remotePairing && phoneRoot(root)); err != nil {
 		return err
 	}
 	var restored map[string]bool

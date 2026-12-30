@@ -134,6 +134,67 @@ func TestRemotePairingJobs(t *testing.T) {
 	}
 }
 
+func TestRemotePairingKeepsDnssdOnMDNSResponder(t *testing.T) {
+	root := t.TempDir()
+	libexec := filepath.Join(root, "usr/libexec")
+	xpc := filepath.Join(root, "System/Library/xpc")
+	for _, dir := range []string{libexec, xpc} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(libexec, "idroid-daemon"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(xpc, "launchd.plist")
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{
+		mdnsJobKey: map[string]any{
+			"Label":        "com.apple.mDNSResponder",
+			"MachServices": map[string]any{"com.apple.dnssd.service": true},
+		},
+		installerJobKey: installerJob(),
+		dnsJobKey:       map[string]any{"Label": "dev.idroid.dns"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	const service = "com.apple.dnssd.service"
+	check := func(keep bool) {
+		t.Helper()
+		live := readDict(t, cache)["LaunchDaemons"].(map[string]any)
+		mdnsServices := live[mdnsJobKey].(map[string]any)["MachServices"].(map[string]any)
+		daemonServices, _ := live[daemonJobKey].(map[string]any)["MachServices"].(map[string]any)
+		if keep {
+			if mdnsServices[service] != true || daemonServices[service] != nil {
+				t.Fatalf("keep: mDNSResponder has %v, dev.idroid.daemon has %v", mdnsServices[service], daemonServices[service])
+			}
+		} else if mdnsServices[service] != nil || daemonServices[service] != true {
+			t.Fatalf("take: mDNSResponder has %v, dev.idroid.daemon has %v", mdnsServices[service], daemonServices[service])
+		}
+	}
+	if err := ensureOwnJobs(root, true); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	before, err := os.Stat(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOwnJobs(root, true); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.Stat(cache); err != nil || !os.SameFile(before, after) {
+		t.Fatal("a second keep call rewrote the job cache")
+	}
+	if err := ensureOwnJobs(root); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := ensureOwnJobs(root, true); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+}
+
 func TestDataRemotePairing(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, "root")

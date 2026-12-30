@@ -84,6 +84,10 @@ static void start_udp(void* unused) {
 void idroid_dns_bridge_start(void) {
   static xpc_connection_t g_dns_listener;
   start_udp(NULL);
+  // The app's launchd job sets this when mDNSResponder keeps com.apple.dnssd.service
+  // (the experimental --remotepairing boot needs mDNSResponder's DNS-SD browsing).
+  const char* xpc = getenv("IDROID_DNSSD_XPC");
+  if (xpc && !strcmp(xpc, "0")) return;
   g_dns_listener = mach_listener("com.apple.dnssd.service", NULL, XPC_CONNECTION_MACH_SERVICE_LISTENER);
   if (!g_dns_listener) return;
   xpc_connection_set_event_handler(g_dns_listener, ^(xpc_object_t peer) {

@@ -833,6 +833,10 @@ the app's network access:
   `mDNSResponder` on the guest's private UDP port `127.0.0.1:53`. It starts at boot so a
   libc lookup can be the first request. If the private UDP listener fails to start,
   the daemon retries it every 10 seconds while continuing to serve DNS-SD over XPC.
+  `idroid-dns` answers only `getaddrinfo` and `stop`; DNS-SD browsing and registration
+  belong to `mDNSResponder`, so the experimental `--remotepairing` boot leaves
+  `com.apple.dnssd.service` with `mDNSResponder` on iPhones to let the Settings pairing
+  page browse `_remotepairing-pairable-host._tcp` hosts.
 - Once that socket is listening, the daemon publishes `en0`'s IPv4 and DNS service keys
   in configd's store. On iOS it also publishes the real en0 service's enabled proxy
   settings from `preferences.plist` to `State:/Network/Global/Proxies` for CFNetwork.
