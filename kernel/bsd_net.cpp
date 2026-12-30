@@ -3914,14 +3914,25 @@ Sys connect_socket(int fd, Address& dst) {
     kevent::socket_ready(fd);
     return Sys::fail(d::err(ENETUNREACH));
   }
+  // Guest listeners are bound to the loopback interface (listen_socket), so a connection
+  // to one of the device's own addresses is refused. On XNU a connection to the device's
+  // own address reaches its local listeners; connect to loopback instead.
+  sockaddr_storage local = dst.storage;
+  socklen_t local_len = dst.len;
+  if (local.ss_family == AF_INET) {
+    auto& in = reinterpret_cast<sockaddr_in&>(local);
+    uint32_t own = net_ipv4_source();
+    if (own && in.sin_addr.s_addr == own && in.sin_addr.s_addr != htonl(kLoopback))
+      in.sin_addr.s_addr = htonl(kLoopback);
+  }
   Sys result;
   int connect_err = 0;
   {
     threads::BlockingGuard bg(threads::fd_may_block(fd));
     long r = pthread_cancel::use_cancel_syscall()
-                 ? pthread_cancel::raw_or_cancel(SYS_connect, fd, reinterpret_cast<long>(dst.ptr()),
-                                                 dst.len)
-                 : connect(fd, dst.ptr(), dst.len);
+                 ? pthread_cancel::raw_or_cancel(SYS_connect, fd, reinterpret_cast<long>(&local),
+                                                 local_len)
+                 : connect(fd, reinterpret_cast<const sockaddr*>(&local), local_len);
     if (r < 0) connect_err = errno;
     result = r < 0 ? Sys::fail(d::err(connect_err)) : Sys::ok();
   }
