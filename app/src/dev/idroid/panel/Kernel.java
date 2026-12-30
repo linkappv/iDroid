@@ -3,6 +3,8 @@
 package dev.idroid.panel;
 
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -43,6 +45,7 @@ final class Kernel {
     private static volatile File lastMacPanelFile;
     private static Process process;  // the first ikernel process (launchd), if this app process started it
     private static VideoDecoderLink video;  // owned by this boot, not by an Activity
+    private static WifiManager.MulticastLock multicastLock;  // --remotepairing's mDNS discovery
     private static boolean shuttingDown;  // terminal for this app process, guarded by Kernel.class
     private static volatile int generation;  // one more for each boot, to tell a watcher its boot is gone
     private static volatile int floatWatchBoot = -1;
@@ -148,6 +151,7 @@ final class Kernel {
         if (Device.current(c) == Device.PHONE) GuestAirDrop.start(c);
         if (process != null && process.isAlive()) {
             if (Device.current(c).wifiBridge()) WifiLink.start(c);
+            holdMulticast(c, remotePairingBoot(c));
             return State.RUNNING;
         }
         gpuRequired = false;
@@ -165,10 +169,12 @@ final class Kernel {
             // with the alarm choice that guest booted with.
             if (WatchActivity.companion) resumeClockRelay(c, new File(home(c), CLOCK_BOOT));
             if (current.wifiBridge()) WifiLink.start(c);
+            holdMulticast(c, remotePairingBoot(c));
             reattach(c.getApplicationContext(), new File(home(c), "ikernel.reboot"));
             return State.RUNNING;
         }
         WifiLink.stop();
+        holdMulticast(c, false);
         synchronized (bootLock) {
             stopForBoot(c);  // what is left of a boot that no longer serves the panel
             ++generation;  // a watcher of the last boot's end belongs to that one, not this
@@ -452,6 +458,7 @@ final class Kernel {
                     .redirectErrorStream(true)
                     .redirectOutput(new File(home, "ikernel.log"))
                     .start();
+            if (remotePairing) holdMulticast(c, true);
             if (device == Device.PHONE && !safe && program.isEmpty() && !customArgs
                     && panelPrefs.getBoolean(WatchActivity.AUTO_FLOAT, false) && Device.WATCH.installed(c))
                 floatWatchBoot = thisBoot;
@@ -653,6 +660,7 @@ final class Kernel {
         synchronized (bootLock) { ++generation; }  // retire even a watcher without a Process
         BackgroundService.stop();
         WifiLink.stop();
+        holdMulticast(c, false);
         ExitReport.finish();
         killAll();
         stats = null;
@@ -1297,6 +1305,43 @@ final class Kernel {
         t.start();
     }
 
+    /** Whether the phone's guest was booted with --remotepairing (for a reattached system). */
+    private static boolean remotePairingBoot(Context c) {
+        return Device.current(c) == Device.PHONE
+                && BootStats.hasFlag(lines(new File(home(c), "ikernel.args")), "--remotepairing");
+    }
+
+    // A --remotepairing boot's mDNSResponder needs Android to pass Wi-Fi multicast: without a
+    // MulticastLock the host's Bonjour replies never reach the guest (as with CarPlay's link).
+    private static synchronized void holdMulticast(Context c, boolean on) {
+        boolean lan = c.checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK")
+                == PackageManager.PERMISSION_GRANTED;
+        if (!on) {
+            if (multicastLock != null) {
+                try {
+                    if (multicastLock.isHeld()) multicastLock.release();
+                } catch (RuntimeException ignored) { }
+            }
+            Log.i(TAG, "remote pairing multicast lock released (lan=" + lan + ")");
+            return;
+        }
+        try {
+            if (multicastLock == null) {
+                WifiManager wm = (WifiManager) c.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm == null) {
+                    Log.w(TAG, "remote pairing multicast lock: no WifiManager (lan=" + lan + ")");
+                    return;
+                }
+                multicastLock = wm.createMulticastLock("idroid-remote-pairing-mdns");
+                multicastLock.setReferenceCounted(false);
+            }
+            if (!multicastLock.isHeld()) multicastLock.acquire();
+            Log.i(TAG, "remote pairing multicast lock held=" + multicastLock.isHeld() + " lan=" + lan);
+        } catch (RuntimeException failure) {
+            Log.w(TAG, "Unable to acquire remote pairing multicast lock (lan=" + lan + ")", failure);
+        }
+    }
+
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown(Context c) {
         BackgroundService.stop();
@@ -1306,6 +1351,7 @@ final class Kernel {
     /** shutdown, but for the background service. `companion`: a companion watch ends with its phone. */
     private static void powerOff(Context c, boolean companion) {
         WifiLink.stop();
+        holdMulticast(c, false);
         ExitReport.finish();
         TorchLink.turnOff();
         if (companion) stopForBoot(c); else stopDevice(c);
@@ -1579,6 +1625,7 @@ final class Kernel {
     private static void stopDevice(Context c) {
         NativeStopwatch.stop();
         closeVideo();
+        if (Device.current(c) == Device.PHONE) holdMulticast(c, false);
         boolean watch = Device.current(c) == Device.WATCH;
         killAll(!watch, watch);
     }
